@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { addToCart, getCart, removeFromCart, setCartQuantity } from "./api";
+import { addToCart, checkoutRequest, getCart, removeFromCart, setCartQuantity } from "./api";
 import { useAuth } from "./authContext";
 import { CartContext, EMPTY_CART } from "./cartContext";
 import type { Cart } from "./types";
@@ -34,8 +34,20 @@ export default function CartProvider({ children }: { children: ReactNode }) {
     apply(await setCartQuantity(productId, quantity));
   const remove = async (productId: number) => apply(await removeFromCart(productId));
 
+  const checkout = async () => {
+    try {
+      const order = await checkoutRequest();
+      apply(EMPTY_CART);   // the server emptied the cart
+      return order;
+    } catch (e) {
+      // Stock may have changed, so show the latest cart before reporting the error
+      getCart().then(apply).catch(() => {});
+      throw e;
+    }
+  };
+
   return (
-    <CartContext.Provider value={{ cart, add, setQuantity, remove }}>
+    <CartContext.Provider value={{ cart, add, setQuantity, remove, checkout }}>
       {children}
     </CartContext.Provider>
   );

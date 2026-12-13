@@ -157,6 +157,60 @@ function cartPayload(PDO $dbc, int $userId): array
     return ['items' => $items, 'total' => round($total, 2), 'count' => $count];
 }
 
+// ---------- Order helpers ----------
+
+// An error that should be sent to the user with a specific status code
+class HttpError extends Exception
+{
+    public function __construct(string $message, public readonly int $status = 400)
+    {
+        parent::__construct($message);
+    }
+}
+
+// One order with its items and (for the buyer only) the keys they bought
+function orderPayload(PDO $dbc, int $orderId, int $userId): ?array
+{
+    $stmt = $dbc->prepare(
+        'SELECT id, status, total_amount, extract(epoch from created_at)::bigint AS created_epoch
+         FROM orders WHERE id = ? AND user_id = ?'
+    );
+    $stmt->execute([$orderId, $userId]);
+    $order = $stmt->fetch();
+    if (!$order) {
+        return null;   // not found, or it belongs to someone else
+    }
+
+    $stmt = $dbc->prepare("
+        SELECT oi.product_id, oi.quantity, oi.unit_price, p.title, p.image,
+               COALESCE(json_agg(k.key_value ORDER BY k.id) FILTER (WHERE k.id IS NOT NULL), '[]') AS key_list
+        FROM order_items oi
+        JOIN products p ON p.id = oi.product_id
+        LEFT JOIN product_keys k ON k.order_item_id = oi.id
+        WHERE oi.order_id = ?
+        GROUP BY oi.id, p.title, p.image
+        ORDER BY oi.id");
+    $stmt->execute([$orderId]);
+
+    $reveal = $order['status'] === 'paid';   // keys are only shown for paid orders
+
+    $items = array_map(fn($row) => [
+        'product_id' => (int)$row['product_id'],
+        'title'      => $row['title'],
+        'image'      => $row['image'],
+        'quantity'   => (int)$row['quantity'],
+        'unit_price' => (float)$row['unit_price'],
+        'keys'       => $reveal ? json_decode($row['key_list'], true) : [],
+    ], $stmt->fetchAll());
+
+    return [
+        'id'         => (int)$order['id'],
+        'status'     => $order['status'],
+        'total'      => (float)$order['total_amount'],
+        'created_at' => gmdate('Y-m-d\TH:i:s\Z', (int)$order['created_epoch']),
+        'items'      => $items,
+    ];
+}
 // ---------- Routing ----------
 // Works locally (/Eneba/products) and on a server (/products)
 $base   = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'])), '/');
@@ -449,7 +503,131 @@ try {
             ->execute([$user['id'], (int)$m[1]]);
         respond(cartPayload($dbc, (int)$user['id']));
     }
+    // POST /checkout  (simulated payment: the order is marked paid straight away)
+    if ($method === 'POST' && $path === '/checkout') {
+        $user   = requireUser($dbc);
+        $userId = (int)$user['id'];
 
+        $dbc->beginTransaction();   // everything below succeeds together, or nothing is saved
+        try {
+            $stmt = $dbc->prepare("
+                SELECT ci.product_id, ci.quantity, p.title, p.price, p.status, p.seller_id
+                FROM cart_items ci
+                JOIN products p ON p.id = ci.product_id
+                WHERE ci.user_id = ?
+                ORDER BY ci.product_id");
+            $stmt->execute([$userId]);
+            $items = $stmt->fetchAll();
+
+            if (!$items) {
+                throw new HttpError('Your cart is empty', 400);
+            }
+
+            $total    = 0.0;
+            $reserved = [];   // product_id => list of key ids
+
+            foreach ($items as $it) {
+                $qty = (int)$it['quantity'];
+
+                if ($it['status'] !== 'active') {
+                    throw new HttpError($it['title'] . ' is no longer available', 409);
+                }
+                if ((int)$it['seller_id'] === $userId) {
+                    throw new HttpError("You can't buy your own listing", 403);
+                }
+
+                // Lock the keys. SKIP LOCKED means another buyer's keys are ignored,
+                // so two people can never receive the same key.
+                $k = $dbc->prepare(
+                    "SELECT id FROM product_keys
+                     WHERE product_id = ? AND status = 'available'
+                     ORDER BY id LIMIT $qty
+                     FOR UPDATE SKIP LOCKED"
+                );
+                $k->execute([$it['product_id']]);
+                $ids = $k->fetchAll(PDO::FETCH_COLUMN);
+
+                if (count($ids) < $qty) {
+                    throw new HttpError(
+                        count($ids) > 0
+                            ? $it['title'] . ': only ' . count($ids) . ' left'
+                            : $it['title'] . ' is sold out',
+                        409
+                    );
+                }
+
+                $reserved[(int)$it['product_id']] = $ids;
+                $total += (float)$it['price'] * $qty;
+            }
+
+            $stmt = $dbc->prepare(
+                "INSERT INTO orders (user_id, status, total_amount) VALUES (?, 'paid', ?) RETURNING id"
+            );
+            $stmt->execute([$userId, round($total, 2)]);
+            $orderId = (int)$stmt->fetchColumn();
+
+            foreach ($items as $it) {
+                // The price is copied into the order, so later price changes don't affect it
+                $stmt = $dbc->prepare(
+                    'INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+                     VALUES (?, ?, ?, ?) RETURNING id'
+                );
+                $stmt->execute([$orderId, $it['product_id'], $it['quantity'], $it['price']]);
+                $itemId = (int)$stmt->fetchColumn();
+
+                $ids   = $reserved[(int)$it['product_id']];
+                $marks = implode(',', array_fill(0, count($ids), '?'));
+                $dbc->prepare("UPDATE product_keys SET status = 'sold', order_item_id = ? WHERE id IN ($marks)")
+                    ->execute(array_merge([$itemId], $ids));
+            }
+
+            $dbc->prepare('DELETE FROM cart_items WHERE user_id = ?')->execute([$userId]);
+            $dbc->commit();
+
+        } catch (HttpError $e) {
+            if ($dbc->inTransaction()) {
+                $dbc->rollBack();
+            }
+            respond(['error' => $e->getMessage()], $e->status);
+        } catch (Throwable $e) {
+            if ($dbc->inTransaction()) {
+                $dbc->rollBack();
+            }
+            throw $e;   // handled by the general error handler below
+        }
+
+        respond(orderPayload($dbc, $orderId, $userId), 201);
+    }
+
+    // GET /orders  (the buyer's order history, without keys)
+    if ($method === 'GET' && $path === '/orders') {
+        $user = requireUser($dbc);
+        $stmt = $dbc->prepare("
+            SELECT o.id, o.status, o.total_amount,
+                   extract(epoch from o.created_at)::bigint AS created_epoch,
+                   COALESCE(SUM(oi.quantity), 0) AS item_count
+            FROM orders o
+            LEFT JOIN order_items oi ON oi.order_id = o.id
+            WHERE o.user_id = ?
+            GROUP BY o.id
+            ORDER BY o.id DESC");
+        $stmt->execute([$user['id']]);
+
+        respond(array_map(fn($row) => [
+            'id'         => (int)$row['id'],
+            'status'     => $row['status'],
+            'total'      => (float)$row['total_amount'],
+            'created_at' => gmdate('Y-m-d\TH:i:s\Z', (int)$row['created_epoch']),
+            'item_count' => (int)$row['item_count'],
+        ], $stmt->fetchAll()));
+    }
+
+    // GET /orders/7  (one order, including the keys; only for its buyer)
+    if ($method === 'GET' && preg_match('#^/orders/(\d+)$#', $path, $m)) {
+        $user  = requireUser($dbc);
+        $order = orderPayload($dbc, (int)$m[1], (int)$user['id']);
+        $order ? respond($order) : respond(['error' => 'Order not found'], 404);
+    }
     respond(['error' => 'Route not found'], 404);
 
 } catch (Throwable $e) {

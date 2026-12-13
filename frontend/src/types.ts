@@ -40,3 +40,29 @@ export type CartItem = {
 };
 
 export type Cart = { items: CartItem[]; total: number; count: number };
+export type OrderStatus = "pending" | "paid" | "cancelled" | "refunded";
+
+export type OrderItem = {
+  product_id: number;
+  title: string;
+  image: string | null;
+  quantity: number;
+  unit_price: number;
+  keys: string[];
+};
+
+export type Order = {
+  id: number;
+  status: OrderStatus;
+  total: number;
+  created_at: string;
+  items: OrderItem[];
+};
+
+export type OrderSummary = {
+  id: number;
+  status: OrderStatus;
+  total: number;
+  created_at: string;
+  item_count: number;
+};

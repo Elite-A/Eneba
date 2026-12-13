@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../authContext";
 import { useCart } from "../cartContext";
 
@@ -7,8 +7,10 @@ const money = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR
 
 export default function CartPage({ onRequireLogin }: { onRequireLogin: () => void }) {
   const { user, loading } = useAuth();
-  const { cart, setQuantity, remove } = useCart();
+  const { cart, setQuantity, remove, checkout } = useCart();
+  const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
+  const [placing, setPlacing] = useState(false);
 
   // Runs a cart action and shows the API's error message if it fails
   const run = async (action: () => Promise<void>) => {
@@ -17,6 +19,18 @@ export default function CartPage({ onRequireLogin }: { onRequireLogin: () => voi
       await action();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong.");
+    }
+  };
+
+  const placeOrder = async () => {
+    setError(null);
+    setPlacing(true);
+    try {
+      const order = await checkout();
+      navigate(`/orders/${order.id}`, { state: { justOrdered: true } });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Checkout failed.");
+      setPlacing(false);
     }
   };
 
@@ -43,6 +57,8 @@ export default function CartPage({ onRequireLogin }: { onRequireLogin: () => voi
       </main>
     );
   }
+
+  const hasProblem = cart.items.some((i) => i.problem !== null);
 
   return (
     <main className="wrap section">
@@ -104,7 +120,13 @@ export default function CartPage({ onRequireLogin }: { onRequireLogin: () => voi
             <span>Total</span>
             <strong className="summary-total">{money.format(cart.total)}</strong>
           </div>
-          <button className="cta" disabled title="Coming in the next step">Checkout</button>
+          <button className="cta" disabled={placing || hasProblem} onClick={placeOrder}>
+            {placing ? "Placing order..." : "Checkout"}
+          </button>
+          {hasProblem && (
+            <p className="summary-note">Fix the items marked above to continue.</p>
+          )}
+          <p className="summary-note">Demo store: no real payment is taken.</p>
         </aside>
       </div>
     </main>

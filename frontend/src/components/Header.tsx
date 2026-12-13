@@ -59,8 +59,10 @@ export default function Header({ onSearch, onOpenAuth }: Props) {
             <div className="auth">
               <UserIcon />
               {loading ? null : user ? (
-                <>
+ 		<>
                   <span className="user-email" title={user.email}>{user.email}</span>
+                  <span>|</span>
+                  <Link to="/orders" className="text-btn">My orders</Link>
                   <span>|</span>
                   <button type="button" className="text-btn" onClick={logout}>Log out</button>
                 </>

@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { Cart } from "./types";
+import type { Cart, Order } from "./types";
 
 export const EMPTY_CART: Cart = { items: [], total: 0, count: 0 };
 
@@ -8,6 +8,7 @@ export type CartState = {
   add: (productId: number, quantity?: number) => Promise<void>;
   setQuantity: (productId: number, quantity: number) => Promise<void>;
   remove: (productId: number) => Promise<void>;
+  checkout: () => Promise<Order>;
 };
 
 export const CartContext = createContext<CartState | null>(null);

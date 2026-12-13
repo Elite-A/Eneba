@@ -1,4 +1,4 @@
-import type { Cart, Filters, Named, Product, ProductDetail, User } from "./types";
+import type { Cart, Filters, Named, Order, OrderSummary, Product, ProductDetail, User } from "./types";
 
 const API = import.meta.env.VITE_API_URL as string;
 const TOKEN_KEY = "token";
@@ -95,3 +95,7 @@ export const setCartQuantity = (productId: number, quantity: number) =>
 
 export const removeFromCart = (productId: number) =>
   request<Cart>(`/cart/${productId}`, { method: "DELETE" });
+// ---------- Orders ----------
+export const checkoutRequest = () => request<Order>("/checkout", { method: "POST" });
+export const getOrders = () => request<OrderSummary[]>("/orders");
+export const getOrder = (id: string) => request<Order>(`/orders/${encodeURIComponent(id)}`);
