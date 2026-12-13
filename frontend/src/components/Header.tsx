@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { CartIcon, HeartIcon, MenuIcon, SearchIcon, UserIcon } from "../icons";
 import { useAuth } from "../authContext";
 import type { AuthMode } from "./AuthModal";
@@ -19,13 +20,13 @@ export default function Header({ onSearch, onOpenAuth }: Props) {
     <header className="site-header">
       <div className="top">
         <div className="wrap top-inner">
-          <a className="brand" href="/">
+          <Link className="brand" to="/">
             <svg className="logo" viewBox="0 0 32 32" aria-hidden="true">
               <rect width="32" height="32" rx="9" fill="#28e1ea" />
               <path d="M9 9h14v3H13v3h8v3h-8v3h10v3H9z" fill="#4b00a5" />
             </svg>
             <span className="brand-name">eneba</span>
-          </a>
+          </Link>
 
           <form
             className="search"
@@ -78,7 +79,7 @@ export default function Header({ onSearch, onOpenAuth }: Props) {
         <div className="wrap subnav-inner">
           <button type="button" className="menu-btn"><MenuIcon /> Categories</button>
           {NAV_LINKS.map((label) => (
-            <a key={label} href="#products">{label}</a>
+            <Link key={label} to="/">{label}</Link>
           ))}
         </div>
       </nav>

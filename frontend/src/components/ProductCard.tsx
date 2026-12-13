@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import type { Product } from "../types";
 
 const money = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
@@ -6,7 +7,7 @@ export default function ProductCard({ product }: { product: Product }) {
   const soldOut = product.stock === 0;
 
   return (
-    <article className="card">
+    <Link to={`/product/${product.id}`} className="card">
       <div className="card-img">
         {product.image && <img src={product.image} alt={product.title} loading="lazy" />}
         <span className="badge">{product.region}</span>
@@ -30,6 +31,6 @@ export default function ProductCard({ product }: { product: Product }) {
           )}
         </div>
       </div>
-    </article>
+    </Link>
   );
 }

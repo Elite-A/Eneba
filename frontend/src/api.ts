@@ -1,4 +1,4 @@
-import type { Filters, Named, Product, User } from "./types";
+import type { Filters, Named, Product, ProductDetail, User } from "./types";
 
 const API = import.meta.env.VITE_API_URL as string;
 const TOKEN_KEY = "token";
@@ -69,6 +69,8 @@ export function getProducts(
 
 export const getCategories = () => request<Named[]>("/categories");
 export const getRegions = () => request<Named[]>("/regions");
+export const getProduct = (id: string, signal?: AbortSignal) =>
+  request<ProductDetail>(`/products/${encodeURIComponent(id)}`, { signal });
 
 // ---------- Auth ----------
 type AuthResponse = { token: string; user: User };

@@ -21,3 +21,9 @@ export type User = {
   email: string;
   role: "admin" | "mod" | "user" | "guest";
 };
+export type ProductDetail = Product & {
+  description: string | null;
+  rating: number | null;
+  review_count: number;
+  seller_id: number;
+};
