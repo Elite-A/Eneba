@@ -94,6 +94,69 @@ function publicUser(array $u): array
     return ['id' => (int)$u['id'], 'email' => $u['email'], 'role' => $u['role']];
 }
 
+// ---------- Cart helpers ----------
+const MAX_PER_ITEM = 10;   // most copies of one product in a cart
+
+// How many unsold keys a product has
+function availableKeys(PDO $dbc, int $productId): int
+{
+    $stmt = $dbc->prepare("SELECT COUNT(*) FROM product_keys WHERE product_id = ? AND status = 'available'");
+    $stmt->execute([$productId]);
+    return (int)$stmt->fetchColumn();
+}
+
+// The user's cart in the shape React needs
+function cartPayload(PDO $dbc, int $userId): array
+{
+    $stmt = $dbc->prepare("
+        SELECT p.id AS product_id, p.title, p.price, p.image, p.status, r.name AS region,
+               ci.quantity,
+               (SELECT COUNT(*) FROM product_keys k
+                 WHERE k.product_id = p.id AND k.status = 'available') AS stock
+        FROM cart_items ci
+        JOIN products p ON p.id = ci.product_id
+        JOIN regions r  ON r.id = p.region_id
+        WHERE ci.user_id = ?
+        ORDER BY ci.added_at DESC");
+    $stmt->execute([$userId]);
+
+    $items = [];
+    $total = 0.0;
+    $count = 0;
+
+    foreach ($stmt->fetchAll() as $row) {
+        $price = (float)$row['price'];
+        $qty   = (int)$row['quantity'];
+        $stock = (int)$row['stock'];
+
+        // Something the buyer needs to know about before checkout
+        $problem = null;
+        if ($row['status'] !== 'active') {
+            $problem = 'No longer available';
+        } elseif ($stock === 0) {
+            $problem = 'Sold out';
+        } elseif ($qty > $stock) {
+            $problem = "Only $stock left";
+        }
+
+        $items[] = [
+            'product_id' => (int)$row['product_id'],
+            'title'      => $row['title'],
+            'price'      => $price,
+            'image'      => $row['image'],
+            'region'     => $row['region'],
+            'quantity'   => $qty,
+            'stock'      => $stock,
+            'line_total' => round($price * $qty, 2),
+            'problem'    => $problem,
+        ];
+        $total += $price * $qty;
+        $count += $qty;
+    }
+
+    return ['items' => $items, 'total' => round($total, 2), 'count' => $count];
+}
+
 // ---------- Routing ----------
 // Works locally (/Eneba/products) and on a server (/products)
 $base   = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'])), '/');
@@ -301,6 +364,90 @@ try {
                 ->execute([hash('sha256', $token)]);
         }
         respond(['ok' => true]);
+    }
+
+    // GET /cart
+    if ($method === 'GET' && $path === '/cart') {
+        $user = requireUser($dbc);
+        respond(cartPayload($dbc, (int)$user['id']));
+    }
+
+    // POST /cart  { "product_id": 2, "quantity": 1 }   (adds to what is already there)
+    if ($method === 'POST' && $path === '/cart') {
+        $user      = requireUser($dbc);
+        $in        = jsonBody();
+        $productId = (int)($in['product_id'] ?? 0);
+        $qty       = (int)($in['quantity'] ?? 1);
+
+        if ($productId < 1 || $qty < 1 || $qty > MAX_PER_ITEM) {
+            respond(['error' => 'Invalid product or quantity'], 422);
+        }
+
+        $stmt = $dbc->prepare("SELECT seller_id FROM products WHERE id = ? AND status = 'active'");
+        $stmt->execute([$productId]);
+        $product = $stmt->fetch();
+        if (!$product) {
+            respond(['error' => 'Product not found'], 404);
+        }
+        if ((int)$product['seller_id'] === (int)$user['id']) {
+            respond(['error' => "You can't buy your own listing"], 403);
+        }
+
+        $stock = availableKeys($dbc, $productId);
+        if ($stock < 1) {
+            respond(['error' => 'Sold out'], 409);
+        }
+
+        $stmt = $dbc->prepare('SELECT quantity FROM cart_items WHERE user_id = ? AND product_id = ?');
+        $stmt->execute([$user['id'], $productId]);
+        $newQty = (int)($stmt->fetchColumn() ?: 0) + $qty;
+
+        $limit = min(MAX_PER_ITEM, $stock);
+        if ($newQty > $limit) {
+            respond(['error' => "Only $limit available"], 409);
+        }
+
+        $dbc->prepare(
+            'INSERT INTO cart_items (user_id, product_id, quantity) VALUES (?, ?, ?)
+             ON CONFLICT (user_id, product_id) DO UPDATE SET quantity = EXCLUDED.quantity'
+        )->execute([$user['id'], $productId, $newQty]);
+
+        respond(cartPayload($dbc, (int)$user['id']));
+    }
+
+    // PUT /cart/2  { "quantity": 3 }   (sets the quantity)
+    if ($method === 'PUT' && preg_match('#^/cart/(\d+)$#', $path, $m)) {
+        $user      = requireUser($dbc);
+        $productId = (int)$m[1];
+        $qty       = (int)(jsonBody()['quantity'] ?? 0);
+
+        if ($qty < 1 || $qty > MAX_PER_ITEM) {
+            respond(['error' => 'Quantity must be between 1 and ' . MAX_PER_ITEM], 422);
+        }
+
+        $stmt = $dbc->prepare('SELECT 1 FROM cart_items WHERE user_id = ? AND product_id = ?');
+        $stmt->execute([$user['id'], $productId]);
+        if (!$stmt->fetchColumn()) {
+            respond(['error' => 'Item is not in your cart'], 404);
+        }
+
+        $stock = availableKeys($dbc, $productId);
+        if ($qty > $stock) {
+            respond(['error' => $stock > 0 ? "Only $stock available" : 'Sold out'], 409);
+        }
+
+        $dbc->prepare('UPDATE cart_items SET quantity = ? WHERE user_id = ? AND product_id = ?')
+            ->execute([$qty, $user['id'], $productId]);
+
+        respond(cartPayload($dbc, (int)$user['id']));
+    }
+
+    // DELETE /cart/2
+    if ($method === 'DELETE' && preg_match('#^/cart/(\d+)$#', $path, $m)) {
+        $user = requireUser($dbc);
+        $dbc->prepare('DELETE FROM cart_items WHERE user_id = ? AND product_id = ?')
+            ->execute([$user['id'], (int)$m[1]]);
+        respond(cartPayload($dbc, (int)$user['id']));
     }
 
     respond(['error' => 'Route not found'], 404);

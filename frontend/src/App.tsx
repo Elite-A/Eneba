@@ -5,13 +5,14 @@ import Footer from "./components/Footer";
 import AuthModal, { type AuthMode } from "./components/AuthModal";
 import HomePage from "./pages/HomePage";
 import ProductPage from "./pages/ProductPage";
+import CartPage from "./pages/CartPage";
 
 export default function App() {
   const navigate = useNavigate();
   const [authMode, setAuthMode] = useState<AuthMode | null>(null);
 
-  // Searching always goes to the homepage, with the text in the URL
   const handleSearch = (q: string) => navigate(q ? `/?q=${encodeURIComponent(q)}` : "/");
+  const askToLogin = () => setAuthMode("login");
 
   return (
     <>
@@ -19,7 +20,8 @@ export default function App() {
 
       <Routes>
         <Route path="/" element={<HomePage />} />
-        <Route path="/product/:id" element={<ProductPage />} />
+        <Route path="/product/:id" element={<ProductPage onRequireLogin={askToLogin} />} />
+        <Route path="/cart" element={<CartPage onRequireLogin={askToLogin} />} />
         <Route
           path="*"
           element={

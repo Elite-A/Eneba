@@ -27,3 +27,16 @@ export type ProductDetail = Product & {
   review_count: number;
   seller_id: number;
 };
+export type CartItem = {
+  product_id: number;
+  title: string;
+  price: number;
+  image: string | null;
+  region: string;
+  quantity: number;
+  stock: number;
+  line_total: number;
+  problem: string | null;
+};
+
+export type Cart = { items: CartItem[]; total: number; count: number };

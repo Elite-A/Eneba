@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { CartIcon, HeartIcon, MenuIcon, SearchIcon, UserIcon } from "../icons";
 import { useAuth } from "../authContext";
+import { useCart } from "../cartContext";
 import type { AuthMode } from "./AuthModal";
 
 // Placeholder links for the second row. Replace with real pages later.
@@ -15,6 +16,7 @@ type Props = {
 export default function Header({ onSearch, onOpenAuth }: Props) {
   const [text, setText] = useState("");
   const { user, loading, logout } = useAuth();
+  const { cart } = useCart();
 
   return (
     <header className="site-header">
@@ -49,7 +51,10 @@ export default function Header({ onSearch, onOpenAuth }: Props) {
           <div className="top-actions">
             <button type="button" className="text-btn">Global | EUR</button>
             <button type="button" className="icon-btn" aria-label="Wishlist"><HeartIcon /></button>
-            <button type="button" className="icon-btn" aria-label="Cart"><CartIcon /></button>
+            <Link to="/cart" className="icon-btn cart-link" aria-label={`Cart, ${cart.count} items`}>
+              <CartIcon />
+              {cart.count > 0 && <span className="cart-badge">{cart.count}</span>}
+            </Link>
 
             <div className="auth">
               <UserIcon />
