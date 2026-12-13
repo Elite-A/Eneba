@@ -29,10 +29,10 @@ export default function CartProvider({ children }: { children: ReactNode }) {
     if (user) setState({ userId: user.id, cart: c });
   };
 
-  const add = async (productId: number, quantity = 1) => apply(await addToCart(productId, quantity));
-  const setQuantity = async (productId: number, quantity: number) =>
-    apply(await setCartQuantity(productId, quantity));
-  const remove = async (productId: number) => apply(await removeFromCart(productId));
+  const add = async (offerId: number, quantity = 1) => apply(await addToCart(offerId, quantity));
+  const setQuantity = async (offerId: number, quantity: number) =>
+    apply(await setCartQuantity(offerId, quantity));
+  const remove = async (offerId: number) => apply(await removeFromCart(offerId));
 
   const checkout = async () => {
     try {

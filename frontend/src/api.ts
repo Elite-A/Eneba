@@ -69,6 +69,7 @@ export function getProducts(
 
 export const getCategories = () => request<Named[]>("/categories");
 export const getRegions = () => request<Named[]>("/regions");
+
 export const getProduct = (id: string, signal?: AbortSignal) =>
   request<ProductDetail>(`/products/${encodeURIComponent(id)}`, { signal });
 
@@ -84,17 +85,19 @@ export const loginRequest = (email: string, password: string) =>
 export const meRequest = () => request<{ user: User }>("/me");
 
 export const logoutRequest = () => request<{ ok: boolean }>("/logout", { method: "POST" });
-// ---------- Cart ----------
+
+// ---------- Cart (items are identified by offer id) ----------
 export const getCart = () => request<Cart>("/cart");
 
-export const addToCart = (productId: number, quantity = 1) =>
-  request<Cart>("/cart", { method: "POST", body: { product_id: productId, quantity } });
+export const addToCart = (offerId: number, quantity = 1) =>
+  request<Cart>("/cart", { method: "POST", body: { offer_id: offerId, quantity } });
 
-export const setCartQuantity = (productId: number, quantity: number) =>
-  request<Cart>(`/cart/${productId}`, { method: "PUT", body: { quantity } });
+export const setCartQuantity = (offerId: number, quantity: number) =>
+  request<Cart>(`/cart/${offerId}`, { method: "PUT", body: { quantity } });
 
-export const removeFromCart = (productId: number) =>
-  request<Cart>(`/cart/${productId}`, { method: "DELETE" });
+export const removeFromCart = (offerId: number) =>
+  request<Cart>(`/cart/${offerId}`, { method: "DELETE" });
+
 // ---------- Orders ----------
 export const checkoutRequest = () => request<Order>("/checkout", { method: "POST" });
 export const getOrders = () => request<OrderSummary[]>("/orders");

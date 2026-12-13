@@ -3,9 +3,15 @@ import { Link, useParams } from "react-router-dom";
 import { getProduct } from "../api";
 import { useAuth } from "../authContext";
 import { useCart } from "../cartContext";
-import type { ProductDetail } from "../types";
+import type { Offer, ProductDetail } from "../types";
 
 const money = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+
+function stockInfo(stock: number) {
+  if (stock === 0) return { label: "Sold out", className: "stock out" };
+  if (stock <= 3) return { label: `Only ${stock} left`, className: "stock low" };
+  return { label: "In stock", className: "stock" };
+}
 
 export default function ProductPage({ onRequireLogin }: { onRequireLogin: () => void }) {
   const { id } = useParams();
@@ -42,7 +48,9 @@ export default function ProductPage({ onRequireLogin }: { onRequireLogin: () => 
       {loading && <p className="note">Loading...</p>}
       {error && <p className="note error">{error}</p>}
 
-      {product && <ProductDetails key={product.id} product={product} onRequireLogin={onRequireLogin} />}
+      {product && (
+        <ProductDetails key={product.id} product={product} onRequireLogin={onRequireLogin} />
+      )}
     </main>
   );
 }
@@ -54,18 +62,89 @@ function ProductDetails({
   product: ProductDetail;
   onRequireLogin: () => void;
 }) {
+  const inStockOffers = product.offers.filter((o) => o.stock > 0);
+  const stock = stockInfo(product.stock);
+  // The API sends offers in stock first and cheapest first, so the best one is the first in stock
+  const bestOfferId = inStockOffers.length > 1 ? inStockOffers[0].id : null;
+
+  return (
+    <>
+      <div className="product">
+        <div className="product-image">
+          {product.image && <img src={product.image} alt={product.title} />}
+          <span className="badge">{product.region}</span>
+        </div>
+
+        <div className="product-info">
+          <h1>{product.title}</h1>
+          <p className="card-meta">{product.categories.join(" · ")}</p>
+
+          {product.rating !== null ? (
+            <p className="rating">
+              ★ {product.rating.toFixed(1)}{" "}
+              <span className="rating-count">({product.review_count} reviews)</span>
+            </p>
+          ) : (
+            <p className="rating-count">No reviews yet</p>
+          )}
+
+          <p className="product-desc">{product.description || "No description provided."}</p>
+
+          <div className="buy-box">
+            <div>
+              <span className="from">{product.price !== null ? "From" : "Price"}</span>
+              <strong className="product-price">
+                {product.price !== null ? money.format(product.price) : "—"}
+              </strong>
+            </div>
+            <span className={stock.className}>{stock.label}</span>
+            {inStockOffers.length > 0 && (
+              <a className="cta" href="#offers">
+                Compare {inStockOffers.length} {inStockOffers.length === 1 ? "offer" : "offers"}
+              </a>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <section className="offers" id="offers">
+        <h2>Offers from sellers</h2>
+
+        {product.offers.length === 0 ? (
+          <p className="note">There are no offers for this product yet.</p>
+        ) : (
+          <ul className="offer-list">
+            {product.offers.map((offer) => (
+              <OfferRow
+                key={offer.id}
+                offer={offer}
+                best={offer.id === bestOfferId}
+                onRequireLogin={onRequireLogin}
+              />
+            ))}
+          </ul>
+        )}
+      </section>
+    </>
+  );
+}
+
+function OfferRow({
+  offer,
+  best,
+  onRequireLogin,
+}: {
+  offer: Offer;
+  best: boolean;
+  onRequireLogin: () => void;
+}) {
   const { user } = useAuth();
   const { add } = useCart();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const soldOut = product.stock === 0;
-  const stockLabel = soldOut
-    ? "Sold out"
-    : product.stock <= 3
-      ? `Only ${product.stock} left`
-      : "In stock";
-  const stockClass = soldOut ? "stock out" : product.stock <= 3 ? "stock low" : "stock";
+  const soldOut = offer.stock === 0;
+  const stock = stockInfo(offer.stock);
 
   const handleAdd = async () => {
     if (!user) {
@@ -75,7 +154,7 @@ function ProductDetails({
     setBusy(true);
     setMessage(null);
     try {
-      await add(product.id);
+      await add(offer.id);
       setMessage({ ok: true, text: "Added to your cart." });
     } catch (e) {
       setMessage({ ok: false, text: e instanceof Error ? e.message : "Could not add to cart." });
@@ -85,45 +164,24 @@ function ProductDetails({
   };
 
   return (
-    <div className="product">
-      <div className="product-image">
-        {product.image && <img src={product.image} alt={product.title} />}
-        <span className="badge">{product.region}</span>
+    <li className={soldOut ? "offer sold-out" : "offer"}>
+      <div className="offer-seller">
+        <strong>{offer.seller_name}</strong>
+        {best && <span className="best">Best price</span>}
       </div>
 
-      <div className="product-info">
-        <h1>{product.title}</h1>
-        <p className="card-meta">{product.categories.join(" · ")}</p>
+      <span className={stock.className}>{stock.label}</span>
+      <strong className="offer-price">{money.format(offer.price)}</strong>
 
-        {product.rating !== null ? (
-          <p className="rating">
-            ★ {product.rating.toFixed(1)}{" "}
-            <span className="rating-count">({product.review_count} reviews)</span>
-          </p>
-        ) : (
-          <p className="rating-count">No reviews yet</p>
-        )}
+      <button type="button" className="cta" disabled={soldOut || busy} onClick={handleAdd}>
+        {busy ? "Adding..." : "Add to cart"}
+      </button>
 
-        <p className="product-desc">{product.description || "No description provided."}</p>
-
-        <div className="buy-box">
-          <div>
-            <span className="from">Price</span>
-            <strong className="product-price">{money.format(product.price)}</strong>
-          </div>
-          <span className={stockClass}>{stockLabel}</span>
-          <button type="button" className="cta" disabled={soldOut || busy} onClick={handleAdd}>
-            {busy ? "Adding..." : "Add to cart"}
-          </button>
-
-          {message && (
-            <p className={message.ok ? "buy-msg ok" : "buy-msg err"} role="status">
-              {message.text}{" "}
-              {message.ok && <Link to="/cart">View cart</Link>}
-            </p>
-          )}
-        </div>
-      </div>
-    </div>
+      {message && (
+        <p className={message.ok ? "buy-msg ok" : "buy-msg err"} role="status">
+          {message.text} {message.ok && <Link to="/cart">View cart</Link>}
+        </p>
+      )}
+    </li>
   );
 }

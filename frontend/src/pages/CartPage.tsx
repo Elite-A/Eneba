@@ -68,7 +68,7 @@ export default function CartPage({ onRequireLogin }: { onRequireLogin: () => voi
       <div className="cart-layout">
         <div>
           {cart.items.map((item) => (
-            <div className="cart-item" key={item.product_id}>
+            <div className="cart-item" key={item.offer_id}>
               {item.image ? (
                 <img className="cart-thumb" src={item.image} alt="" />
               ) : (
@@ -77,7 +77,9 @@ export default function CartPage({ onRequireLogin }: { onRequireLogin: () => voi
 
               <div>
                 <Link className="cart-title" to={`/product/${item.product_id}`}>{item.title}</Link>
-                <p className="card-meta">{item.region} · {money.format(item.price)} each</p>
+                <p className="card-meta">
+                  {item.region} · Sold by {item.seller_name} · {money.format(item.price)} each
+                </p>
                 {item.problem && <p className="cart-problem">{item.problem}</p>}
               </div>
 
@@ -85,7 +87,7 @@ export default function CartPage({ onRequireLogin }: { onRequireLogin: () => voi
                 <button
                   aria-label="Decrease quantity"
                   disabled={item.quantity <= 1}
-                  onClick={() => run(() => setQuantity(item.product_id, item.quantity - 1))}
+                  onClick={() => run(() => setQuantity(item.offer_id, item.quantity - 1))}
                 >
                   −
                 </button>
@@ -93,7 +95,7 @@ export default function CartPage({ onRequireLogin }: { onRequireLogin: () => voi
                 <button
                   aria-label="Increase quantity"
                   disabled={item.quantity >= item.stock}
-                  onClick={() => run(() => setQuantity(item.product_id, item.quantity + 1))}
+                  onClick={() => run(() => setQuantity(item.offer_id, item.quantity + 1))}
                 >
                   +
                 </button>
@@ -102,7 +104,7 @@ export default function CartPage({ onRequireLogin }: { onRequireLogin: () => voi
               <div className="cart-line">
                 {money.format(item.line_total)}
                 <div>
-                  <button className="cart-remove" onClick={() => run(() => remove(item.product_id))}>
+                  <button className="cart-remove" onClick={() => run(() => remove(item.offer_id))}>
                     Remove
                   </button>
                 </div>

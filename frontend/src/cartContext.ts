@@ -5,9 +5,9 @@ export const EMPTY_CART: Cart = { items: [], total: 0, count: 0 };
 
 export type CartState = {
   cart: Cart;
-  add: (productId: number, quantity?: number) => Promise<void>;
-  setQuantity: (productId: number, quantity: number) => Promise<void>;
-  remove: (productId: number) => Promise<void>;
+  add: (offerId: number, quantity?: number) => Promise<void>;
+  setQuantity: (offerId: number, quantity: number) => Promise<void>;
+  remove: (offerId: number) => Promise<void>;
   checkout: () => Promise<Order>;
 };
 

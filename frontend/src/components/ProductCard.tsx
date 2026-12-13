@@ -15,7 +15,11 @@ export default function ProductCard({ product }: { product: Product }) {
 
       <div className="card-body">
         <h3>{product.title}</h3>
-        <p className="card-meta">{product.categories.join(" · ")}</p>
+        <p className="card-meta">
+          {product.categories.join(" · ")}
+          {product.offer_count > 0 &&
+            ` · ${product.offer_count} ${product.offer_count === 1 ? "offer" : "offers"}`}
+        </p>
 
         <div className="card-bottom">
           <div>

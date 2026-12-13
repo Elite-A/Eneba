@@ -1,11 +1,33 @@
 export type Product = {
   id: number;
   title: string;
-  price: number;
+  price: number;           // cheapest offer that is in stock
   image: string | null;
   region: string;
   categories: string[];
+  stock: number;           // keys left across all offers
+  offer_count: number;     // offers that are in stock
+};
+
+export type Offer = {
+  id: number;
+  seller_name: string;
+  price: number;
   stock: number;
+};
+
+export type ProductDetail = {
+  id: number;
+  title: string;
+  description: string | null;
+  image: string | null;
+  region: string;
+  categories: string[];
+  price: number | null;    // null when nothing is in stock
+  stock: number;
+  rating: number | null;
+  review_count: number;
+  offers: Offer[];
 };
 
 export type Named = { id: number; name: string };
@@ -16,23 +38,21 @@ export type Filters = {
   region: string;
   sort: "newest" | "price_asc" | "price_desc";
 };
+
 export type User = {
   id: number;
   email: string;
   role: "admin" | "mod" | "user" | "guest";
 };
-export type ProductDetail = Product & {
-  description: string | null;
-  rating: number | null;
-  review_count: number;
-  seller_id: number;
-};
+
 export type CartItem = {
+  offer_id: number;
   product_id: number;
   title: string;
-  price: number;
   image: string | null;
   region: string;
+  seller_name: string;
+  price: number;
   quantity: number;
   stock: number;
   line_total: number;
@@ -40,6 +60,7 @@ export type CartItem = {
 };
 
 export type Cart = { items: CartItem[]; total: number; count: number };
+
 export type OrderStatus = "pending" | "paid" | "cancelled" | "refunded";
 
 export type OrderItem = {
