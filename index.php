@@ -2,10 +2,10 @@
 require __DIR__ . '/db.php';
 
 // ---------- CORS ----------
-$allowedOrigins = [
-    'http://localhost:5173',
-    'http://127.0.0.1:5173',
-];
+$allowedOrigins = array_filter(array_merge(
+    ['http://localhost:5173', 'http://127.0.0.1:5173'],
+    array_map('trim', explode(',', getenv('FRONTEND_ORIGINS') ?: ''))
+));
 $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
 if (in_array($origin, $allowedOrigins, true)) {
     header("Access-Control-Allow-Origin: $origin");
