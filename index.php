@@ -1,6 +1,7 @@
 <?php
 require __DIR__ . '/db.php';
 
+// ---------- CORS ----------
 $allowedOrigins = [
     'http://localhost:5173',
     'http://127.0.0.1:5173',
@@ -25,6 +26,72 @@ function respond($data, int $status = 200): never
     http_response_code($status);
     echo json_encode($data, JSON_UNESCAPED_UNICODE);
     exit;
+}
+
+// ---------- Auth helpers ----------
+
+// Reads the JSON body sent by React
+function jsonBody(): array
+{
+    $data = json_decode(file_get_contents('php://input') ?: '', true);
+    return is_array($data) ? $data : [];
+}
+
+// Gets the token from the "Authorization: Bearer <token>" header
+function bearerToken(): ?string
+{
+    $header = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
+    if (!$header && function_exists('getallheaders')) {
+        foreach (getallheaders() as $name => $value) {
+            if (strcasecmp($name, 'Authorization') === 0) {
+                $header = $value;
+            }
+        }
+    }
+    return preg_match('/^Bearer\s+([a-f0-9]{64})$/i', $header, $m) ? strtolower($m[1]) : null;
+}
+
+// Creates a random token, stores only its hash, returns the token to give to the user
+function issueToken(PDO $dbc, int $userId): string
+{
+    $token = bin2hex(random_bytes(32));
+    $stmt = $dbc->prepare(
+        "INSERT INTO auth_tokens (user_id, token_hash, expires_at)
+         VALUES (?, ?, now() + interval '30 days')"
+    );
+    $stmt->execute([$userId, hash('sha256', $token)]);
+    return $token;
+}
+
+// Returns the logged-in user, or null
+function currentUser(PDO $dbc): ?array
+{
+    $token = bearerToken();
+    if (!$token) {
+        return null;
+    }
+    $stmt = $dbc->prepare(
+        "SELECT u.id, u.email, u.role
+         FROM auth_tokens t JOIN users u ON u.id = t.user_id
+         WHERE t.token_hash = ? AND t.expires_at > now()"
+    );
+    $stmt->execute([hash('sha256', $token)]);
+    return $stmt->fetch() ?: null;
+}
+
+// For routes that need a logged-in user
+function requireUser(PDO $dbc): array
+{
+    $user = currentUser($dbc);
+    if (!$user) {
+        respond(['error' => 'Not logged in'], 401);
+    }
+    return $user;
+}
+
+function publicUser(array $u): array
+{
+    return ['id' => (int)$u['id'], 'email' => $u['email'], 'role' => $u['role']];
 }
 
 // ---------- Routing ----------
@@ -158,6 +225,82 @@ try {
             'rating'       => $row['rating'] !== null ? (float)$row['rating'] : null,
             'review_count' => (int)$row['review_count'],
         ]);
+    }
+
+    // POST /register  { "email": "...", "password": "..." }
+    if ($method === 'POST' && $path === '/register') {
+        $in       = jsonBody();
+        $email    = strtolower(trim((string)($in['email'] ?? '')));
+        $password = (string)($in['password'] ?? '');
+
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 254) {
+            respond(['error' => 'Enter a valid email address'], 422);
+        }
+        if (strlen($password) < 8) {
+            respond(['error' => 'Password must be at least 8 characters'], 422);
+        }
+        if (strlen($password) > 72) {   // bcrypt ignores everything after 72 bytes
+            respond(['error' => 'Password must be at most 72 characters'], 422);
+        }
+
+        try {
+            $stmt = $dbc->prepare(
+                'INSERT INTO users (email, password_hash) VALUES (?, ?) RETURNING id, email, role'
+            );
+            $stmt->execute([$email, password_hash($password, PASSWORD_DEFAULT)]);
+        } catch (PDOException $e) {
+            if ($e->getCode() === '23505') {   // unique violation: email already exists
+                respond(['error' => 'This email is already registered'], 409);
+            }
+            throw $e;
+        }
+
+        $user = $stmt->fetch();
+        respond([
+            'token' => issueToken($dbc, (int)$user['id']),
+            'user'  => publicUser($user),
+        ], 201);
+    }
+
+    // POST /login  { "email": "...", "password": "..." }
+    if ($method === 'POST' && $path === '/login') {
+        $in       = jsonBody();
+        $email    = strtolower(trim((string)($in['email'] ?? '')));
+        $password = (string)($in['password'] ?? '');
+
+        $stmt = $dbc->prepare('SELECT id, email, role, password_hash FROM users WHERE lower(email) = ?');
+        $stmt->execute([$email]);
+        $user = $stmt->fetch();
+
+        // Always run a password check, so the response time doesn't reveal whether the email exists
+        $hash = $user['password_hash'] ?? password_hash('dummy', PASSWORD_DEFAULT);
+        $ok   = password_verify($password, $hash) && $user;
+
+        if (!$ok) {
+            respond(['error' => 'Invalid email or password'], 401);
+        }
+
+        $dbc->exec('DELETE FROM auth_tokens WHERE expires_at < now()');   // tidy up old tokens
+
+        respond([
+            'token' => issueToken($dbc, (int)$user['id']),
+            'user'  => publicUser($user),
+        ]);
+    }
+
+    // GET /me  (needs the Authorization header)
+    if ($method === 'GET' && $path === '/me') {
+        respond(['user' => publicUser(requireUser($dbc))]);
+    }
+
+    // POST /logout  (deletes the token that was sent)
+    if ($method === 'POST' && $path === '/logout') {
+        $token = bearerToken();
+        if ($token) {
+            $dbc->prepare('DELETE FROM auth_tokens WHERE token_hash = ?')
+                ->execute([hash('sha256', $token)]);
+        }
+        respond(['ok' => true]);
     }
 
     respond(['error' => 'Route not found'], 404);

@@ -1,11 +1,19 @@
 import { useState } from "react";
 import { CartIcon, HeartIcon, MenuIcon, SearchIcon, UserIcon } from "../icons";
+import { useAuth } from "../authContext";
+import type { AuthMode } from "./AuthModal";
 
 // Placeholder links for the second row. Replace with real pages later.
 const NAV_LINKS = ["Cheap games", "Software", "Gift cards", "Deals", "New releases"];
 
-export default function Header({ onSearch }: { onSearch: (q: string) => void }) {
+type Props = {
+  onSearch: (q: string) => void;
+  onOpenAuth: (mode: AuthMode) => void;
+};
+
+export default function Header({ onSearch, onOpenAuth }: Props) {
   const [text, setText] = useState("");
+  const { user, loading, logout } = useAuth();
 
   return (
     <header className="site-header">
@@ -41,11 +49,26 @@ export default function Header({ onSearch }: { onSearch: (q: string) => void }) 
             <button type="button" className="text-btn">Global | EUR</button>
             <button type="button" className="icon-btn" aria-label="Wishlist"><HeartIcon /></button>
             <button type="button" className="icon-btn" aria-label="Cart"><CartIcon /></button>
+
             <div className="auth">
               <UserIcon />
-              <button type="button" className="text-btn">Log in</button>
-              <span>|</span>
-              <button type="button" className="text-btn">Register</button>
+              {loading ? null : user ? (
+                <>
+                  <span className="user-email" title={user.email}>{user.email}</span>
+                  <span>|</span>
+                  <button type="button" className="text-btn" onClick={logout}>Log out</button>
+                </>
+              ) : (
+                <>
+                  <button type="button" className="text-btn" onClick={() => onOpenAuth("login")}>
+                    Log in
+                  </button>
+                  <span>|</span>
+                  <button type="button" className="text-btn" onClick={() => onOpenAuth("register")}>
+                    Register
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>

@@ -1,13 +1,57 @@
-import type { Filters, Named, Product } from "./types";
+import type { Filters, Named, Product, User } from "./types";
 
 const API = import.meta.env.VITE_API_URL as string;
+const TOKEN_KEY = "token";
 
-async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(`${API}${path}`, { signal });
-  if (!res.ok) throw new Error(`Request failed (${res.status})`);
-  return res.json();
+// ---------- Token storage ----------
+export function getToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+export function setToken(token: string) {
+  try {
+    localStorage.setItem(TOKEN_KEY, token);
+  } catch {
+    /* storage unavailable: login just won't persist */
+  }
+}
+export function clearToken() {
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* ignore */
+  }
 }
 
+// ---------- Generic request ----------
+async function request<T>(
+  path: string,
+  options: { method?: string; body?: unknown; signal?: AbortSignal } = {}
+): Promise<T> {
+  const headers: Record<string, string> = {};
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+
+  const res = await fetch(`${API}${path}`, {
+    method: options.method ?? "GET",
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    signal: options.signal,
+  });
+
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    // The API sends { "error": "message" }, so show that message
+    throw new Error(data?.error ?? `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+// ---------- Products ----------
 export function getProducts(
   filters: Filters,
   paging: { limit: number; offset: number },
@@ -20,8 +64,21 @@ export function getProducts(
   qs.set("sort", filters.sort);
   qs.set("limit", String(paging.limit));
   qs.set("offset", String(paging.offset));
-  return get<Product[]>(`/products?${qs}`, signal);
+  return request<Product[]>(`/products?${qs}`, { signal });
 }
 
-export const getCategories = () => get<Named[]>("/categories");
-export const getRegions = () => get<Named[]>("/regions");
+export const getCategories = () => request<Named[]>("/categories");
+export const getRegions = () => request<Named[]>("/regions");
+
+// ---------- Auth ----------
+type AuthResponse = { token: string; user: User };
+
+export const registerRequest = (email: string, password: string) =>
+  request<AuthResponse>("/register", { method: "POST", body: { email, password } });
+
+export const loginRequest = (email: string, password: string) =>
+  request<AuthResponse>("/login", { method: "POST", body: { email, password } });
+
+export const meRequest = () => request<{ user: User }>("/me");
+
+export const logoutRequest = () => request<{ ok: boolean }>("/logout", { method: "POST" });

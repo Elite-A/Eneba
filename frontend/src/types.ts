@@ -16,3 +16,8 @@ export type Filters = {
   region: string;
   sort: "newest" | "price_asc" | "price_desc";
 };
+export type User = {
+  id: number;
+  email: string;
+  role: "admin" | "mod" | "user" | "guest";
+};

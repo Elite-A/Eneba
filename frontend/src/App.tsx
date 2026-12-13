@@ -6,6 +6,7 @@ import HeroBanner from "./components/HeroBanner";
 import CategoryRow from "./components/CategoryRow";
 import ProductCard from "./components/ProductCard";
 import Footer from "./components/Footer";
+import AuthModal, { type AuthMode } from "./components/AuthModal";
 
 const PAGE_SIZE = 24;
 
@@ -16,6 +17,7 @@ export default function App() {
     region: "",
     sort: "newest",
   });
+  const [authMode, setAuthMode] = useState<AuthMode | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Named[]>([]);
   const [regions, setRegions] = useState<Named[]>([]);
@@ -71,7 +73,7 @@ export default function App() {
 
   return (
     <>
-      <Header onSearch={(q) => changeFilters({ q })} />
+      <Header onSearch={(q) => changeFilters({ q })} onOpenAuth={setAuthMode} />
       <HeroBanner />
       <CategoryRow
         categories={categories}
@@ -128,7 +130,15 @@ export default function App() {
         )}
       </main>
 
-      <Footer />
+            <Footer />
+
+      {authMode && (
+        <AuthModal
+          mode={authMode}
+          onModeChange={setAuthMode}
+          onClose={() => setAuthMode(null)}
+        />
+      )}
     </>
   );
 }
