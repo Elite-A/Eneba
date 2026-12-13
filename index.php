@@ -1,6 +1,4 @@
 <?php
-require __DIR__ . '/db.php';
-
 // ---------- CORS ----------
 $allowedOrigins = array_filter(array_merge(
     ['http://localhost:5173', 'http://127.0.0.1:5173'],
@@ -19,6 +17,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {   // browser preflight check
     http_response_code(204);
     exit;
 }
+
+require __DIR__ . '/db.php';   // after the headers, so even database errors carry CORS headers
 
 // ---------- Helpers ----------
 function respond($data, int $status = 200): never
@@ -95,13 +95,13 @@ function publicUser(array $u): array
 }
 
 // ---------- Cart helpers ----------
-const MAX_PER_ITEM = 10;   // most copies of one product in a cart
+const MAX_PER_ITEM = 10;   // most copies of one offer in a cart
 
-// How many unsold keys a product has
-function availableKeys(PDO $dbc, int $productId): int
+// How many unsold keys an offer has
+function availableKeys(PDO $dbc, int $offerId): int
 {
-    $stmt = $dbc->prepare("SELECT COUNT(*) FROM product_keys WHERE product_id = ? AND status = 'available'");
-    $stmt->execute([$productId]);
+    $stmt = $dbc->prepare("SELECT COUNT(*) FROM product_keys WHERE offer_id = ? AND status = 'available'");
+    $stmt->execute([$offerId]);
     return (int)$stmt->fetchColumn();
 }
 
@@ -109,13 +109,17 @@ function availableKeys(PDO $dbc, int $productId): int
 function cartPayload(PDO $dbc, int $userId): array
 {
     $stmt = $dbc->prepare("
-        SELECT p.id AS product_id, p.title, p.price, p.image, p.status, r.name AS region,
+        SELECT o.id AS offer_id, p.id AS product_id, p.title, p.image, r.name AS region,
+               o.price, o.status AS offer_status, p.status AS product_status,
+               COALESCE(u.display_name, 'Seller #' || u.id) AS seller_name,
                ci.quantity,
                (SELECT COUNT(*) FROM product_keys k
-                 WHERE k.product_id = p.id AND k.status = 'available') AS stock
+                 WHERE k.offer_id = o.id AND k.status = 'available') AS stock
         FROM cart_items ci
-        JOIN products p ON p.id = ci.product_id
+        JOIN offers o   ON o.id = ci.offer_id
+        JOIN products p ON p.id = o.product_id
         JOIN regions r  ON r.id = p.region_id
+        JOIN users u    ON u.id = o.seller_id
         WHERE ci.user_id = ?
         ORDER BY ci.added_at DESC");
     $stmt->execute([$userId]);
@@ -131,7 +135,7 @@ function cartPayload(PDO $dbc, int $userId): array
 
         // Something the buyer needs to know about before checkout
         $problem = null;
-        if ($row['status'] !== 'active') {
+        if ($row['offer_status'] !== 'active' || $row['product_status'] !== 'active') {
             $problem = 'No longer available';
         } elseif ($stock === 0) {
             $problem = 'Sold out';
@@ -140,15 +144,17 @@ function cartPayload(PDO $dbc, int $userId): array
         }
 
         $items[] = [
-            'product_id' => (int)$row['product_id'],
-            'title'      => $row['title'],
-            'price'      => $price,
-            'image'      => $row['image'],
-            'region'     => $row['region'],
-            'quantity'   => $qty,
-            'stock'      => $stock,
-            'line_total' => round($price * $qty, 2),
-            'problem'    => $problem,
+            'offer_id'    => (int)$row['offer_id'],
+            'product_id'  => (int)$row['product_id'],
+            'title'       => $row['title'],
+            'image'       => $row['image'],
+            'region'      => $row['region'],
+            'seller_name' => $row['seller_name'],
+            'price'       => $price,
+            'quantity'    => $qty,
+            'stock'       => $stock,
+            'line_total'  => round($price * $qty, 2),
+            'problem'     => $problem,
         ];
         $total += $price * $qty;
         $count += $qty;
@@ -211,6 +217,7 @@ function orderPayload(PDO $dbc, int $orderId, int $userId): ?array
         'items'      => $items,
     ];
 }
+
 // ---------- Routing ----------
 // Works locally (/Eneba/products) and on a server (/products)
 $base   = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'])), '/');
@@ -238,7 +245,24 @@ try {
     }
 
     // GET /products?q=&category=&region=&min_price=&max_price=&sort=&limit=&offset=
+    // Each product shows its cheapest offer that is in stock ("from" price)
     if ($method === 'GET' && $path === '/products') {
+        // One row per product: cheapest in-stock price, total stock, number of offers in stock
+        $offerAgg = "
+            SELECT o.product_id,
+                   MIN(o.price) FILTER (WHERE s.stock > 0) AS min_price,
+                   MIN(o.price)                            AS any_price,
+                   SUM(s.stock)                            AS stock,
+                   COUNT(*) FILTER (WHERE s.stock > 0)     AS offer_count
+            FROM offers o
+            CROSS JOIN LATERAL (
+                SELECT COUNT(*) AS stock FROM product_keys k
+                WHERE k.offer_id = o.id AND k.status = 'available'
+            ) s
+            WHERE o.status = 'active'
+            GROUP BY o.product_id";
+        $priceExpr = 'COALESCE(ag.min_price, ag.any_price)';
+
         $where = ["p.status = 'active'"];
         $args  = [];
 
@@ -258,35 +282,35 @@ try {
             $args[]  = $_GET['region'];
         }
         if (isset($_GET['min_price']) && is_numeric($_GET['min_price'])) {
-            $where[] = 'p.price >= ?';
+            $where[] = "$priceExpr >= ?";
             $args[]  = $_GET['min_price'];
         }
         if (isset($_GET['max_price']) && is_numeric($_GET['max_price'])) {
-            $where[] = 'p.price <= ?';
+            $where[] = "$priceExpr <= ?";
             $args[]  = $_GET['max_price'];
         }
 
         // Only allow known sort options (never put user input into ORDER BY directly)
         $orderBy = match ($_GET['sort'] ?? 'newest') {
-            'price_asc'  => 'p.price ASC',
-            'price_desc' => 'p.price DESC',
-            default      => 'p.created_at DESC',
+            'price_asc'  => "$priceExpr ASC, p.id DESC",
+            'price_desc' => "$priceExpr DESC, p.id DESC",
+            default      => 'p.created_at DESC, p.id DESC',
         };
 
         $limit  = min(60, max(1, (int)($_GET['limit'] ?? 24)));
         $offset = max(0, (int)($_GET['offset'] ?? 0));
 
         $sql = "
-            SELECT p.id, p.title, p.price, p.image, r.name AS region,
-                   COALESCE(json_agg(DISTINCT c.name) FILTER (WHERE c.name IS NOT NULL), '[]') AS categories,
-                   (SELECT COUNT(*) FROM product_keys k
-                     WHERE k.product_id = p.id AND k.status = 'available') AS stock
+            SELECT p.id, p.title, p.image, r.name AS region,
+                   $priceExpr AS price, ag.stock, ag.offer_count,
+                   (SELECT COALESCE(json_agg(c.name ORDER BY c.name), '[]'::json)
+                      FROM product_categories pc
+                      JOIN categories c ON c.id = pc.category_id
+                     WHERE pc.product_id = p.id) AS categories
             FROM products p
             JOIN regions r ON r.id = p.region_id
-            LEFT JOIN product_categories pc ON pc.product_id = p.id
-            LEFT JOIN categories c ON c.id = pc.category_id
+            JOIN ($offerAgg) ag ON ag.product_id = p.id
             WHERE " . implode(' AND ', $where) . "
-            GROUP BY p.id, r.name
             ORDER BY $orderBy
             LIMIT $limit OFFSET $offset";
 
@@ -294,34 +318,32 @@ try {
         $stmt->execute($args);
 
         $products = array_map(fn($row) => [
-            'id'         => (int)$row['id'],
-            'title'      => $row['title'],
-            'price'      => (float)$row['price'],
-            'image'      => $row['image'],
-            'region'     => $row['region'],
-            'categories' => json_decode($row['categories'], true),
-            'stock'      => (int)$row['stock'],
+            'id'          => (int)$row['id'],
+            'title'       => $row['title'],
+            'price'       => (float)$row['price'],
+            'image'       => $row['image'],
+            'region'      => $row['region'],
+            'categories'  => json_decode($row['categories'], true),
+            'stock'       => (int)$row['stock'],
+            'offer_count' => (int)$row['offer_count'],
         ], $stmt->fetchAll());
 
         respond($products);
     }
 
-    // GET /products/5
+    // GET /products/5   -> the product and all its offers (in stock first, cheapest first)
     if ($method === 'GET' && preg_match('#^/products/(\d+)$#', $path, $m)) {
         $stmt = $dbc->prepare("
-            SELECT p.id, p.title, p.price, p.description, p.image, p.seller_id,
-                   r.name AS region,
-                   COALESCE(json_agg(DISTINCT c.name) FILTER (WHERE c.name IS NOT NULL), '[]') AS categories,
-                   (SELECT COUNT(*) FROM product_keys k
-                     WHERE k.product_id = p.id AND k.status = 'available') AS stock,
+            SELECT p.id, p.title, p.description, p.image, r.name AS region,
+                   (SELECT COALESCE(json_agg(c.name ORDER BY c.name), '[]'::json)
+                      FROM product_categories pc
+                      JOIN categories c ON c.id = pc.category_id
+                     WHERE pc.product_id = p.id) AS categories,
                    (SELECT ROUND(AVG(rating), 1) FROM reviews rv WHERE rv.product_id = p.id) AS rating,
                    (SELECT COUNT(*) FROM reviews rv WHERE rv.product_id = p.id) AS review_count
             FROM products p
             JOIN regions r ON r.id = p.region_id
-            LEFT JOIN product_categories pc ON pc.product_id = p.id
-            LEFT JOIN categories c ON c.id = pc.category_id
-            WHERE p.id = ? AND p.status = 'active'
-            GROUP BY p.id, r.name");
+            WHERE p.id = ? AND p.status = 'active'");
         $stmt->execute([$m[1]]);
         $row = $stmt->fetch();
 
@@ -329,18 +351,50 @@ try {
             respond(['error' => 'Product not found'], 404);
         }
 
+        $stmt = $dbc->prepare("
+            SELECT x.id, x.seller_name, x.price, x.stock
+            FROM (
+                SELECT o.id, o.price,
+                       COALESCE(u.display_name, 'Seller #' || u.id) AS seller_name,
+                       (SELECT COUNT(*) FROM product_keys k
+                         WHERE k.offer_id = o.id AND k.status = 'available') AS stock
+                FROM offers o
+                JOIN users u ON u.id = o.seller_id
+                WHERE o.product_id = ? AND o.status = 'active'
+            ) x
+            ORDER BY (x.stock = 0), x.price, x.id");
+        $stmt->execute([$row['id']]);
+
+        $offers     = [];
+        $totalStock = 0;
+        $bestPrice  = null;   // cheapest offer that is in stock (the list is already sorted)
+        foreach ($stmt->fetchAll() as $o) {
+            $stock = (int)$o['stock'];
+            $price = (float)$o['price'];
+            $offers[] = [
+                'id'          => (int)$o['id'],
+                'seller_name' => $o['seller_name'],
+                'price'       => $price,
+                'stock'       => $stock,
+            ];
+            $totalStock += $stock;
+            if ($stock > 0 && $bestPrice === null) {
+                $bestPrice = $price;
+            }
+        }
+
         respond([
             'id'           => (int)$row['id'],
             'title'        => $row['title'],
-            'price'        => (float)$row['price'],
             'description'  => $row['description'],
             'image'        => $row['image'],
             'region'       => $row['region'],
-            'seller_id'    => (int)$row['seller_id'],
             'categories'   => json_decode($row['categories'], true),
-            'stock'        => (int)$row['stock'],
+            'price'        => $bestPrice,
+            'stock'        => $totalStock,
             'rating'       => $row['rating'] !== null ? (float)$row['rating'] : null,
             'review_count' => (int)$row['review_count'],
+            'offers'       => $offers,
         ]);
     }
 
@@ -426,34 +480,37 @@ try {
         respond(cartPayload($dbc, (int)$user['id']));
     }
 
-    // POST /cart  { "product_id": 2, "quantity": 1 }   (adds to what is already there)
+    // POST /cart  { "offer_id": 7, "quantity": 1 }   (adds to what is already there)
     if ($method === 'POST' && $path === '/cart') {
-        $user      = requireUser($dbc);
-        $in        = jsonBody();
-        $productId = (int)($in['product_id'] ?? 0);
-        $qty       = (int)($in['quantity'] ?? 1);
+        $user    = requireUser($dbc);
+        $in      = jsonBody();
+        $offerId = (int)($in['offer_id'] ?? 0);
+        $qty     = (int)($in['quantity'] ?? 1);
 
-        if ($productId < 1 || $qty < 1 || $qty > MAX_PER_ITEM) {
-            respond(['error' => 'Invalid product or quantity'], 422);
+        if ($offerId < 1 || $qty < 1 || $qty > MAX_PER_ITEM) {
+            respond(['error' => 'Invalid offer or quantity'], 422);
         }
 
-        $stmt = $dbc->prepare("SELECT seller_id FROM products WHERE id = ? AND status = 'active'");
-        $stmt->execute([$productId]);
-        $product = $stmt->fetch();
-        if (!$product) {
-            respond(['error' => 'Product not found'], 404);
+        $stmt = $dbc->prepare("
+            SELECT o.seller_id
+            FROM offers o JOIN products p ON p.id = o.product_id
+            WHERE o.id = ? AND o.status = 'active' AND p.status = 'active'");
+        $stmt->execute([$offerId]);
+        $offer = $stmt->fetch();
+        if (!$offer) {
+            respond(['error' => 'Offer not found'], 404);
         }
-        if ((int)$product['seller_id'] === (int)$user['id']) {
+        if ((int)$offer['seller_id'] === (int)$user['id']) {
             respond(['error' => "You can't buy your own listing"], 403);
         }
 
-        $stock = availableKeys($dbc, $productId);
+        $stock = availableKeys($dbc, $offerId);
         if ($stock < 1) {
             respond(['error' => 'Sold out'], 409);
         }
 
-        $stmt = $dbc->prepare('SELECT quantity FROM cart_items WHERE user_id = ? AND product_id = ?');
-        $stmt->execute([$user['id'], $productId]);
+        $stmt = $dbc->prepare('SELECT quantity FROM cart_items WHERE user_id = ? AND offer_id = ?');
+        $stmt->execute([$user['id'], $offerId]);
         $newQty = (int)($stmt->fetchColumn() ?: 0) + $qty;
 
         $limit = min(MAX_PER_ITEM, $stock);
@@ -462,47 +519,48 @@ try {
         }
 
         $dbc->prepare(
-            'INSERT INTO cart_items (user_id, product_id, quantity) VALUES (?, ?, ?)
-             ON CONFLICT (user_id, product_id) DO UPDATE SET quantity = EXCLUDED.quantity'
-        )->execute([$user['id'], $productId, $newQty]);
+            'INSERT INTO cart_items (user_id, offer_id, quantity) VALUES (?, ?, ?)
+             ON CONFLICT (user_id, offer_id) DO UPDATE SET quantity = EXCLUDED.quantity'
+        )->execute([$user['id'], $offerId, $newQty]);
 
         respond(cartPayload($dbc, (int)$user['id']));
     }
 
-    // PUT /cart/2  { "quantity": 3 }   (sets the quantity)
+    // PUT /cart/7  { "quantity": 3 }   (7 is the offer id; sets the quantity)
     if ($method === 'PUT' && preg_match('#^/cart/(\d+)$#', $path, $m)) {
-        $user      = requireUser($dbc);
-        $productId = (int)$m[1];
-        $qty       = (int)(jsonBody()['quantity'] ?? 0);
+        $user    = requireUser($dbc);
+        $offerId = (int)$m[1];
+        $qty     = (int)(jsonBody()['quantity'] ?? 0);
 
         if ($qty < 1 || $qty > MAX_PER_ITEM) {
             respond(['error' => 'Quantity must be between 1 and ' . MAX_PER_ITEM], 422);
         }
 
-        $stmt = $dbc->prepare('SELECT 1 FROM cart_items WHERE user_id = ? AND product_id = ?');
-        $stmt->execute([$user['id'], $productId]);
+        $stmt = $dbc->prepare('SELECT 1 FROM cart_items WHERE user_id = ? AND offer_id = ?');
+        $stmt->execute([$user['id'], $offerId]);
         if (!$stmt->fetchColumn()) {
             respond(['error' => 'Item is not in your cart'], 404);
         }
 
-        $stock = availableKeys($dbc, $productId);
+        $stock = availableKeys($dbc, $offerId);
         if ($qty > $stock) {
             respond(['error' => $stock > 0 ? "Only $stock available" : 'Sold out'], 409);
         }
 
-        $dbc->prepare('UPDATE cart_items SET quantity = ? WHERE user_id = ? AND product_id = ?')
-            ->execute([$qty, $user['id'], $productId]);
+        $dbc->prepare('UPDATE cart_items SET quantity = ? WHERE user_id = ? AND offer_id = ?')
+            ->execute([$qty, $user['id'], $offerId]);
 
         respond(cartPayload($dbc, (int)$user['id']));
     }
 
-    // DELETE /cart/2
+    // DELETE /cart/7   (7 is the offer id)
     if ($method === 'DELETE' && preg_match('#^/cart/(\d+)$#', $path, $m)) {
         $user = requireUser($dbc);
-        $dbc->prepare('DELETE FROM cart_items WHERE user_id = ? AND product_id = ?')
+        $dbc->prepare('DELETE FROM cart_items WHERE user_id = ? AND offer_id = ?')
             ->execute([$user['id'], (int)$m[1]]);
         respond(cartPayload($dbc, (int)$user['id']));
     }
+
     // POST /checkout  (simulated payment: the order is marked paid straight away)
     if ($method === 'POST' && $path === '/checkout') {
         $user   = requireUser($dbc);
@@ -511,11 +569,13 @@ try {
         $dbc->beginTransaction();   // everything below succeeds together, or nothing is saved
         try {
             $stmt = $dbc->prepare("
-                SELECT ci.product_id, ci.quantity, p.title, p.price, p.status, p.seller_id
+                SELECT ci.offer_id, ci.quantity, o.product_id, o.price, o.seller_id,
+                       o.status AS offer_status, p.title, p.status AS product_status
                 FROM cart_items ci
-                JOIN products p ON p.id = ci.product_id
+                JOIN offers o   ON o.id = ci.offer_id
+                JOIN products p ON p.id = o.product_id
                 WHERE ci.user_id = ?
-                ORDER BY ci.product_id");
+                ORDER BY ci.offer_id");
             $stmt->execute([$userId]);
             $items = $stmt->fetchAll();
 
@@ -524,12 +584,12 @@ try {
             }
 
             $total    = 0.0;
-            $reserved = [];   // product_id => list of key ids
+            $reserved = [];   // offer_id => list of key ids
 
             foreach ($items as $it) {
                 $qty = (int)$it['quantity'];
 
-                if ($it['status'] !== 'active') {
+                if ($it['offer_status'] !== 'active' || $it['product_status'] !== 'active') {
                     throw new HttpError($it['title'] . ' is no longer available', 409);
                 }
                 if ((int)$it['seller_id'] === $userId) {
@@ -540,11 +600,11 @@ try {
                 // so two people can never receive the same key.
                 $k = $dbc->prepare(
                     "SELECT id FROM product_keys
-                     WHERE product_id = ? AND status = 'available'
+                     WHERE offer_id = ? AND status = 'available'
                      ORDER BY id LIMIT $qty
                      FOR UPDATE SKIP LOCKED"
                 );
-                $k->execute([$it['product_id']]);
+                $k->execute([$it['offer_id']]);
                 $ids = $k->fetchAll(PDO::FETCH_COLUMN);
 
                 if (count($ids) < $qty) {
@@ -556,7 +616,7 @@ try {
                     );
                 }
 
-                $reserved[(int)$it['product_id']] = $ids;
+                $reserved[(int)$it['offer_id']] = $ids;
                 $total += (float)$it['price'] * $qty;
             }
 
@@ -569,13 +629,13 @@ try {
             foreach ($items as $it) {
                 // The price is copied into the order, so later price changes don't affect it
                 $stmt = $dbc->prepare(
-                    'INSERT INTO order_items (order_id, product_id, quantity, unit_price)
-                     VALUES (?, ?, ?, ?) RETURNING id'
+                    'INSERT INTO order_items (order_id, product_id, offer_id, quantity, unit_price)
+                     VALUES (?, ?, ?, ?, ?) RETURNING id'
                 );
-                $stmt->execute([$orderId, $it['product_id'], $it['quantity'], $it['price']]);
+                $stmt->execute([$orderId, $it['product_id'], $it['offer_id'], $it['quantity'], $it['price']]);
                 $itemId = (int)$stmt->fetchColumn();
 
-                $ids   = $reserved[(int)$it['product_id']];
+                $ids   = $reserved[(int)$it['offer_id']];
                 $marks = implode(',', array_fill(0, count($ids), '?'));
                 $dbc->prepare("UPDATE product_keys SET status = 'sold', order_item_id = ? WHERE id IN ($marks)")
                     ->execute(array_merge([$itemId], $ids));
@@ -628,6 +688,7 @@ try {
         $order = orderPayload($dbc, (int)$m[1], (int)$user['id']);
         $order ? respond($order) : respond(['error' => 'Order not found'], 404);
     }
+
     respond(['error' => 'Route not found'], 404);
 
 } catch (Throwable $e) {
