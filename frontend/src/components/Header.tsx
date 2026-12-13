@@ -1,0 +1,64 @@
+import { useState } from "react";
+import { CartIcon, HeartIcon, MenuIcon, SearchIcon, UserIcon } from "../icons";
+
+// Placeholder links for the second row. Replace with real pages later.
+const NAV_LINKS = ["Cheap games", "Software", "Gift cards", "Deals", "New releases"];
+
+export default function Header({ onSearch }: { onSearch: (q: string) => void }) {
+  const [text, setText] = useState("");
+
+  return (
+    <header className="site-header">
+      <div className="top">
+        <div className="wrap top-inner">
+          <a className="brand" href="/">
+            <svg className="logo" viewBox="0 0 32 32" aria-hidden="true">
+              <rect width="32" height="32" rx="9" fill="#28e1ea" />
+              <path d="M9 9h14v3H13v3h8v3h-8v3h10v3H9z" fill="#4b00a5" />
+            </svg>
+            <span className="brand-name">eneba</span>
+          </a>
+
+          <form
+            className="search"
+            onSubmit={(e) => {
+              e.preventDefault();
+              onSearch(text.trim());
+            }}
+          >
+            <button type="submit" className="search-btn" aria-label="Search">
+              <SearchIcon />
+            </button>
+            <input
+              type="text"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder="Search for games, gift cards and more"
+            />
+          </form>
+
+          <div className="top-actions">
+            <button type="button" className="text-btn">Global | EUR</button>
+            <button type="button" className="icon-btn" aria-label="Wishlist"><HeartIcon /></button>
+            <button type="button" className="icon-btn" aria-label="Cart"><CartIcon /></button>
+            <div className="auth">
+              <UserIcon />
+              <button type="button" className="text-btn">Log in</button>
+              <span>|</span>
+              <button type="button" className="text-btn">Register</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <nav className="subnav">
+        <div className="wrap subnav-inner">
+          <button type="button" className="menu-btn"><MenuIcon /> Categories</button>
+          {NAV_LINKS.map((label) => (
+            <a key={label} href="#products">{label}</a>
+          ))}
+        </div>
+      </nav>
+    </header>
+  );
+}
