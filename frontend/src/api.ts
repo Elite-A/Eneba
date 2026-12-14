@@ -1,4 +1,4 @@
-import type { Cart, Filters, Named, Order, OrderSummary, Product, ProductDetail, User } from "./types";
+import type { Banner, Cart, Filters, Named, Order, OrderSummary, Product, ProductDetail, User } from "./types";
 
 const API = import.meta.env.VITE_API_URL as string;
 const TOKEN_KEY = "token";
@@ -102,3 +102,7 @@ export const removeFromCart = (offerId: number) =>
 export const checkoutRequest = () => request<Order>("/checkout", { method: "POST" });
 export const getOrders = () => request<OrderSummary[]>("/orders");
 export const getOrder = (id: string) => request<Order>(`/orders/${encodeURIComponent(id)}`);
+// ---------- Homepage blocks (each one has its own endpoint) ----------
+export const getBanners = (signal?: AbortSignal) => request<Banner[]>("/home/banners", { signal });
+export const getBestSellers = (signal?: AbortSignal) => request<Product[]>("/home/best-sellers", { signal });
+export const getDeals = (signal?: AbortSignal) => request<Product[]>("/home/deals", { signal });

@@ -5,12 +5,14 @@ const money = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR
 
 export default function ProductCard({ product }: { product: Product }) {
   const soldOut = product.stock === 0;
+  const onDeal = product.old_price !== null && (product.discount_percent ?? 0) > 0;
 
   return (
     <Link to={`/product/${product.id}`} className="card">
       <div className="card-img">
         {product.image && <img src={product.image} alt={product.title} loading="lazy" />}
         <span className="badge">{product.region}</span>
+        {onDeal && <span className="discount">-{product.discount_percent}%</span>}
       </div>
 
       <div className="card-body">
@@ -23,7 +25,11 @@ export default function ProductCard({ product }: { product: Product }) {
 
         <div className="card-bottom">
           <div>
-            <span className="from">From</span>
+            {onDeal && product.old_price !== null ? (
+              <span className="old-price">{money.format(product.old_price)}</span>
+            ) : (
+              <span className="from">From</span>
+            )}
             <strong className="price">{money.format(product.price)}</strong>
           </div>
           {soldOut ? (

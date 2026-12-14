@@ -1,18 +1,21 @@
 export type Product = {
   id: number;
   title: string;
-  price: number;           // cheapest offer that is in stock
+  price: number;                    // cheapest offer that is in stock
+  old_price: number | null;         // set on deals
+  discount_percent: number | null;  // set on deals
   image: string | null;
   region: string;
   categories: string[];
-  stock: number;           // keys left across all offers
-  offer_count: number;     // offers that are in stock
+  stock: number;                    // keys left across all offers
+  offer_count: number;              // offers that are in stock
 };
 
 export type Offer = {
   id: number;
   seller_name: string;
   price: number;
+  old_price: number | null;
   stock: number;
 };
 
@@ -28,6 +31,18 @@ export type ProductDetail = {
   rating: number | null;
   review_count: number;
   offers: Offer[];
+};
+
+export type Banner = {
+  id: number;
+  slot: "hero" | "tile";
+  kicker: string | null;
+  title: string;
+  subtitle: string | null;
+  cta_label: string | null;
+  link: string;
+  background: string;
+  image_url: string | null;
 };
 
 export type Named = { id: number; name: string };

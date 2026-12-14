@@ -171,7 +171,13 @@ function OfferRow({
       </div>
 
       <span className={stock.className}>{stock.label}</span>
-      <strong className="offer-price">{money.format(offer.price)}</strong>
+
+      <strong className="offer-price">
+        {offer.old_price !== null && (
+          <span className="old-price">{money.format(offer.old_price)}</span>
+        )}
+        {money.format(offer.price)}
+      </strong>
 
       <button type="button" className="cta" disabled={soldOut || busy} onClick={handleAdd}>
         {busy ? "Adding..." : "Add to cart"}

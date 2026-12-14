@@ -1,8 +1,17 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { getCategories, getProducts, getRegions } from "../api";
+import {
+  getBanners,
+  getBestSellers,
+  getCategories,
+  getDeals,
+  getProducts,
+  getRegions,
+} from "../api";
+import { useAsync } from "../useAsync";
 import type { Filters, Named, Product } from "../types";
 import HeroBanner from "../components/HeroBanner";
+import ProductRail from "../components/ProductRail";
 import CategoryRow from "../components/CategoryRow";
 import ProductCard from "../components/ProductCard";
 
@@ -11,7 +20,14 @@ const PAGE_SIZE = 24;
 export default function HomePage() {
   const [params] = useSearchParams();
   const q = params.get("q") ?? "";
+  const searching = q !== "";
 
+  // Each block loads from its own endpoint
+  const banners = useAsync(getBanners);
+  const bestSellers = useAsync(getBestSellers);
+  const deals = useAsync(getDeals);
+
+  // The catalog below the blocks
   const [category, setCategory] = useState<string | null>(null);
   const [region, setRegion] = useState("");
   const [sort, setSort] = useState<Filters["sort"]>("newest");
@@ -30,7 +46,7 @@ export default function HomePage() {
     getRegions().then(setRegions).catch(() => {});
   }, []);
 
-  // Products: reload from the start whenever a filter changes
+  // Catalog: reload from the start whenever a filter changes
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
@@ -62,11 +78,30 @@ export default function HomePage() {
       .finally(() => setLoadingMore(false));
   };
 
-  const heading = q ? `Results for "${q}"` : category ?? "Trending products";
+  const heading = q ? `Results for "${q}"` : category ?? "All products";
 
   return (
     <>
-      <HeroBanner />
+      {!searching && (
+        <>
+          {banners.loading && <div className="hero-skeleton" />}
+          {banners.data && <HeroBanner banners={banners.data} />}
+
+          <ProductRail
+            title="Best sellers"
+            products={bestSellers.data}
+            loading={bestSellers.loading}
+            error={bestSellers.error}
+          />
+          <ProductRail
+            title="Deals"
+            products={deals.data}
+            loading={deals.loading}
+            error={deals.error}
+          />
+        </>
+      )}
+
       <CategoryRow categories={categories} active={category} onSelect={setCategory} />
 
       <main className="wrap section">
