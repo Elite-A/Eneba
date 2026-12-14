@@ -94,6 +94,54 @@ function publicUser(array $u): array
     return ['id' => (int)$u['id'], 'email' => $u['email'], 'role' => $u['role']];
 }
 
+// ---------- Product list helpers (shared by the catalog and the homepage blocks) ----------
+
+// One row per product: cheapest in-stock price, total stock, number of offers in stock
+const OFFER_AGG_SQL = "
+    SELECT o.product_id,
+           MIN(o.price) FILTER (WHERE s.stock > 0) AS min_price,
+           MIN(o.price)                            AS any_price,
+           SUM(s.stock)                            AS stock,
+           COUNT(*) FILTER (WHERE s.stock > 0)     AS offer_count
+    FROM offers o
+    CROSS JOIN LATERAL (
+        SELECT COUNT(*) AS stock FROM product_keys k
+        WHERE k.offer_id = o.id AND k.status = 'available'
+    ) s
+    WHERE o.status = 'active'
+    GROUP BY o.product_id";
+
+// The price shown on a product card: cheapest offer in stock (or any offer if all are sold out)
+const PRICE_EXPR = 'COALESCE(ag.min_price, ag.any_price)';
+
+const CATEGORIES_SQL = "(SELECT COALESCE(json_agg(c.name ORDER BY c.name), '[]'::json)
+    FROM product_categories pc
+    JOIN categories c ON c.id = pc.category_id
+    WHERE pc.product_id = p.id)";
+
+// A database row in the shape of a product card
+function productCardRow(array $row): array
+{
+    return [
+        'id'               => (int)$row['id'],
+        'title'            => $row['title'],
+        'price'            => (float)$row['price'],
+        'old_price'        => isset($row['old_price']) ? (float)$row['old_price'] : null,
+        'discount_percent' => isset($row['discount_percent']) ? (int)$row['discount_percent'] : null,
+        'image'            => $row['image'],
+        'region'           => $row['region'],
+        'categories'       => json_decode($row['categories'], true),
+        'stock'            => (int)$row['stock'],
+        'offer_count'      => (int)$row['offer_count'],
+    ];
+}
+
+// ?limit= for the homepage blocks
+function limitParam(int $default = 10, int $max = 20): int
+{
+    return min($max, max(1, (int)($_GET['limit'] ?? $default)));
+}
+
 // ---------- Cart helpers ----------
 const MAX_PER_ITEM = 10;   // most copies of one offer in a cart
 
@@ -244,25 +292,85 @@ try {
         respond($dbc->query('SELECT id, name FROM regions ORDER BY name')->fetchAll());
     }
 
+    // ---------- Homepage blocks: each one has its own endpoint and data source ----------
+
+    // GET /home/banners   -> hero banners and side tiles, as managed in the "banners" table
+    if ($method === 'GET' && $path === '/home/banners') {
+        $rows = $dbc->query(
+            'SELECT id, slot, kicker, title, subtitle, cta_label, link, background, image_url
+             FROM banners WHERE is_active ORDER BY slot, sort_order, id'
+        )->fetchAll();
+
+        respond(array_map(fn($r) => [
+            'id'         => (int)$r['id'],
+            'slot'       => $r['slot'],
+            'kicker'     => $r['kicker'],
+            'title'      => $r['title'],
+            'subtitle'   => $r['subtitle'],
+            'cta_label'  => $r['cta_label'],
+            'link'       => $r['link'],
+            'background' => $r['background'],
+            'image_url'  => $r['image_url'],
+        ], $rows));
+    }
+
+    // GET /home/best-sellers?limit=10   -> products ranked by units sold in paid orders
+    if ($method === 'GET' && $path === '/home/best-sellers') {
+        $limit = limitParam();
+        $sql = "
+            SELECT p.id, p.title, p.image, r.name AS region,
+                   " . PRICE_EXPR . " AS price, ag.stock, ag.offer_count,
+                   " . CATEGORIES_SQL . " AS categories
+            FROM products p
+            JOIN regions r ON r.id = p.region_id
+            JOIN (" . OFFER_AGG_SQL . ") ag ON ag.product_id = p.id
+            LEFT JOIN (
+                SELECT oi.product_id, SUM(oi.quantity) AS sold
+                FROM order_items oi
+                JOIN orders o ON o.id = oi.order_id
+                WHERE o.status = 'paid'
+                GROUP BY oi.product_id
+            ) sales ON sales.product_id = p.id
+            WHERE p.status = 'active' AND ag.offer_count > 0
+            ORDER BY COALESCE(sales.sold, 0) DESC, p.id DESC
+            LIMIT $limit";
+
+        respond(array_map('productCardRow', $dbc->query($sql)->fetchAll()));
+    }
+
+    // GET /home/deals?limit=10   -> products whose best discounted offer (in stock) has the biggest discount
+    if ($method === 'GET' && $path === '/home/deals') {
+        $limit = limitParam();
+        $sql = "
+            SELECT p.id, p.title, p.image, r.name AS region,
+                   d.price, d.old_price, d.discount AS discount_percent,
+                   ag.stock, ag.offer_count,
+                   " . CATEGORIES_SQL . " AS categories
+            FROM products p
+            JOIN regions r ON r.id = p.region_id
+            JOIN (" . OFFER_AGG_SQL . ") ag ON ag.product_id = p.id
+            JOIN LATERAL (
+                SELECT o.price, o.old_price,
+                       ROUND((o.old_price - o.price) / o.old_price * 100)::int AS discount
+                FROM offers o
+                WHERE o.product_id = p.id
+                  AND o.status = 'active'
+                  AND o.old_price IS NOT NULL
+                  AND EXISTS (SELECT 1 FROM product_keys k
+                               WHERE k.offer_id = o.id AND k.status = 'available')
+                ORDER BY (o.old_price - o.price) / o.old_price DESC, o.price
+                LIMIT 1
+            ) d ON true
+            WHERE p.status = 'active'
+            ORDER BY d.discount DESC, p.id DESC
+            LIMIT $limit";
+
+        respond(array_map('productCardRow', $dbc->query($sql)->fetchAll()));
+    }
+
     // GET /products?q=&category=&region=&min_price=&max_price=&sort=&limit=&offset=
     // Each product shows its cheapest offer that is in stock ("from" price)
     if ($method === 'GET' && $path === '/products') {
-        // One row per product: cheapest in-stock price, total stock, number of offers in stock
-        $offerAgg = "
-            SELECT o.product_id,
-                   MIN(o.price) FILTER (WHERE s.stock > 0) AS min_price,
-                   MIN(o.price)                            AS any_price,
-                   SUM(s.stock)                            AS stock,
-                   COUNT(*) FILTER (WHERE s.stock > 0)     AS offer_count
-            FROM offers o
-            CROSS JOIN LATERAL (
-                SELECT COUNT(*) AS stock FROM product_keys k
-                WHERE k.offer_id = o.id AND k.status = 'available'
-            ) s
-            WHERE o.status = 'active'
-            GROUP BY o.product_id";
-        $priceExpr = 'COALESCE(ag.min_price, ag.any_price)';
-
         $where = ["p.status = 'active'"];
         $args  = [];
 
@@ -282,18 +390,18 @@ try {
             $args[]  = $_GET['region'];
         }
         if (isset($_GET['min_price']) && is_numeric($_GET['min_price'])) {
-            $where[] = "$priceExpr >= ?";
+            $where[] = PRICE_EXPR . ' >= ?';
             $args[]  = $_GET['min_price'];
         }
         if (isset($_GET['max_price']) && is_numeric($_GET['max_price'])) {
-            $where[] = "$priceExpr <= ?";
+            $where[] = PRICE_EXPR . ' <= ?';
             $args[]  = $_GET['max_price'];
         }
 
         // Only allow known sort options (never put user input into ORDER BY directly)
         $orderBy = match ($_GET['sort'] ?? 'newest') {
-            'price_asc'  => "$priceExpr ASC, p.id DESC",
-            'price_desc' => "$priceExpr DESC, p.id DESC",
+            'price_asc'  => PRICE_EXPR . ' ASC, p.id DESC',
+            'price_desc' => PRICE_EXPR . ' DESC, p.id DESC',
             default      => 'p.created_at DESC, p.id DESC',
         };
 
@@ -302,14 +410,11 @@ try {
 
         $sql = "
             SELECT p.id, p.title, p.image, r.name AS region,
-                   $priceExpr AS price, ag.stock, ag.offer_count,
-                   (SELECT COALESCE(json_agg(c.name ORDER BY c.name), '[]'::json)
-                      FROM product_categories pc
-                      JOIN categories c ON c.id = pc.category_id
-                     WHERE pc.product_id = p.id) AS categories
+                   " . PRICE_EXPR . " AS price, ag.stock, ag.offer_count,
+                   " . CATEGORIES_SQL . " AS categories
             FROM products p
             JOIN regions r ON r.id = p.region_id
-            JOIN ($offerAgg) ag ON ag.product_id = p.id
+            JOIN (" . OFFER_AGG_SQL . ") ag ON ag.product_id = p.id
             WHERE " . implode(' AND ', $where) . "
             ORDER BY $orderBy
             LIMIT $limit OFFSET $offset";
@@ -317,28 +422,14 @@ try {
         $stmt = $dbc->prepare($sql);
         $stmt->execute($args);
 
-        $products = array_map(fn($row) => [
-            'id'          => (int)$row['id'],
-            'title'       => $row['title'],
-            'price'       => (float)$row['price'],
-            'image'       => $row['image'],
-            'region'      => $row['region'],
-            'categories'  => json_decode($row['categories'], true),
-            'stock'       => (int)$row['stock'],
-            'offer_count' => (int)$row['offer_count'],
-        ], $stmt->fetchAll());
-
-        respond($products);
+        respond(array_map('productCardRow', $stmt->fetchAll()));
     }
 
     // GET /products/5   -> the product and all its offers (in stock first, cheapest first)
     if ($method === 'GET' && preg_match('#^/products/(\d+)$#', $path, $m)) {
         $stmt = $dbc->prepare("
             SELECT p.id, p.title, p.description, p.image, r.name AS region,
-                   (SELECT COALESCE(json_agg(c.name ORDER BY c.name), '[]'::json)
-                      FROM product_categories pc
-                      JOIN categories c ON c.id = pc.category_id
-                     WHERE pc.product_id = p.id) AS categories,
+                   " . CATEGORIES_SQL . " AS categories,
                    (SELECT ROUND(AVG(rating), 1) FROM reviews rv WHERE rv.product_id = p.id) AS rating,
                    (SELECT COUNT(*) FROM reviews rv WHERE rv.product_id = p.id) AS review_count
             FROM products p
@@ -352,9 +443,9 @@ try {
         }
 
         $stmt = $dbc->prepare("
-            SELECT x.id, x.seller_name, x.price, x.stock
+            SELECT x.id, x.seller_name, x.price, x.old_price, x.stock
             FROM (
-                SELECT o.id, o.price,
+                SELECT o.id, o.price, o.old_price,
                        COALESCE(u.display_name, 'Seller #' || u.id) AS seller_name,
                        (SELECT COUNT(*) FROM product_keys k
                          WHERE k.offer_id = o.id AND k.status = 'available') AS stock
@@ -375,6 +466,7 @@ try {
                 'id'          => (int)$o['id'],
                 'seller_name' => $o['seller_name'],
                 'price'       => $price,
+                'old_price'   => $o['old_price'] !== null ? (float)$o['old_price'] : null,
                 'stock'       => $stock,
             ];
             $totalStock += $stock;
